@@ -2,6 +2,7 @@
 * Release history
 
 ** Main branch change
+- Add an Activity column and auto-refresh to the AI session dashboard
 - Harden Uncle Bob harness (and +) against false-green checks
 - Add commit current changes workflow
 - Fix: adapt to ghostel 0.47+ link-detection API change

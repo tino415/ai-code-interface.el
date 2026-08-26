@@ -70,6 +70,7 @@ enabled by default because it widens the terminal's local resource access."
 (defvar ghostel-plain-link-detection-delay)
 (defvar ghostel-kitty-graphics-mediums)
 (defvar ghostel--term)
+(defvar ghostel--title)
 (defvar ghostel-use-native-pty)
 (eval-when-compile
   (defvar ghostel-command-finish-functions)
@@ -215,6 +216,13 @@ Ordered by ascending buffer position, oldest output first.")
   "Return non-nil when the current Ghostel buffer is in copy mode."
   (or (bound-and-true-p ghostel--copy-mode-active)
       (eq ghostel--input-mode 'copy)))
+
+(defun ai-code-backends-infra-ghostel-terminal-title ()
+  "Return the OSC 0/2 title Ghostel recorded for the current buffer, or nil.
+Ghostel records the title in `ghostel--title' before consulting
+`ghostel-buffer-name-function', so the title survives the buffer rename
+that `ai-code-backends-infra--configure-ghostel-buffer' turns off."
+  (bound-and-true-p ghostel--title))
 
 (defun ai-code-backends-infra-ghostel-install-navigation-cursor-sync ()
   "Install cursor synchronization for Ghostel navigation mode."

@@ -16,6 +16,16 @@
 (declare-function magit-get-current-branch "magit-git" ())
 (declare-function magit-git-lines "magit-git" (&rest args))
 (declare-function magit-status-setup-buffer "magit-status" (directory))
+(declare-function ai-code-backends-infra-session-activity
+                  "ai-code-backends-infra" (buffer))
+
+(defcustom ai-code-session-git-refresh-interval 5.0
+  "Seconds a session's branch and dirty-file count stay cached.
+Both shell out through Magit, so they are re-read at most this often
+while the dashboard refreshes itself; \\[ai-code-session-dashboard-refresh]
+re-reads them immediately."
+  :type 'number
+  :group 'ai-code)
 
 (cl-defstruct ai-code-session
   id
@@ -167,25 +177,54 @@ describe the session.  ID is optional and mainly useful when restoring state."
         (length
          (magit-git-lines "status" "--porcelain" "--untracked-files=normal"))))))
 
-(defun ai-code-session--default-metadata (session)
-  "Return refreshed metadata plist for SESSION."
+(defun ai-code-session--activity (session)
+  "Return what the AI CLI in SESSION is doing, or nil when unavailable.
+The reading comes from the terminal infrastructure, which this library
+deliberately does not require: the registry stays usable on its own."
+  (when (fboundp 'ai-code-backends-infra-session-activity)
+    (ai-code-backends-infra-session-activity
+     (ai-code-session-buffer session))))
+
+(defun ai-code-session--git-metadata-stale-p (metadata)
+  "Return non-nil when the git fields in METADATA are due for a re-read."
+  (let ((checked-at (plist-get metadata :git-checked-at)))
+    (or (not (numberp checked-at))
+        (>= (- (float-time) checked-at)
+            ai-code-session-git-refresh-interval))))
+
+(defun ai-code-session--git-metadata (session)
+  "Return the branch and dirty-file count for SESSION as a metadata plist."
   (let* ((repo-root (ai-code-session-repo-root session))
          (metadata (ai-code-session-metadata session))
          (branch (ai-code-session--branch repo-root))
          (dirty-count (ai-code-session--dirty-count repo-root)))
     (list :branch (or branch (plist-get metadata :branch))
-          :status (ai-code-session--status session)
-          :dirty-count (or dirty-count (plist-get metadata :dirty-count) 0))))
+          :dirty-count (or dirty-count (plist-get metadata :dirty-count) 0)
+          :git-checked-at (float-time))))
 
-(defun ai-code-session-refresh ()
-  "Refresh session state and return the live session list."
+(defun ai-code-session--refreshed-metadata (session force-git)
+  "Return refreshed metadata plist for SESSION.
+Process state and activity are cheap and always recomputed.  The git
+fields are reused from the previous reading unless FORCE-GIT is non-nil
+or they have aged past `ai-code-session-git-refresh-interval'."
+  (let ((live (list :status (ai-code-session--status session)
+                    :activity (ai-code-session--activity session))))
+    (if (or force-git
+            (ai-code-session--git-metadata-stale-p
+             (ai-code-session-metadata session)))
+        (append live (ai-code-session--git-metadata session))
+      live)))
+
+(defun ai-code-session-refresh (&optional force-git)
+  "Refresh session state and return the live session list.
+FORCE-GIT re-reads branch and dirty-file counts regardless of their age."
   (dolist (session (copy-sequence (hash-table-values ai-code-session--sessions)))
     (let ((buffer (ai-code-session-buffer session)))
       (if (not (buffer-live-p buffer))
           (ai-code-session-unregister (ai-code-session-id session))
         (ai-code-session-update-metadata
          (ai-code-session-id session)
-         (ai-code-session--default-metadata session)))))
+         (ai-code-session--refreshed-metadata session force-git)))))
   (ai-code-session-list))
 
 (defconst ai-code-session-dashboard-buffer-name "*AI Code Sessions*"
@@ -194,6 +233,17 @@ describe the session.  ID is optional and mainly useful when restoring state."
 (defconst ai-code-session-dashboard-shortcuts-hint
   "Keys: RET visit session   r/g refresh   k kill session   D magit status"
   "Shortcut hint shown in the dashboard mode line.")
+
+(defcustom ai-code-session-dashboard-auto-refresh-interval 1.0
+  "Seconds between automatic dashboard refreshes, or nil for manual only.
+Activity moves second by second, so the dashboard follows it on a timer
+that only runs while the dashboard is displayed."
+  :type '(choice (number :tag "Seconds")
+                 (const :tag "Manual refresh only" nil))
+  :group 'ai-code)
+
+(defvar ai-code-session-dashboard--timer nil
+  "Timer refreshing the AI session dashboard while it is displayed.")
 
 (defun ai-code-session-dashboard--insert-footer ()
   "Insert dashboard help below the session list."
@@ -228,7 +278,8 @@ describe the session.  ID is optional and mainly useful when restoring state."
   (let* ((metadata (ai-code-session-metadata session))
          (branch (or (plist-get metadata :branch) ""))
          (status (or (plist-get metadata :status) ""))
-         (dirty-count (number-to-string (or (plist-get metadata :dirty-count) 0))))
+         (dirty-count (number-to-string (or (plist-get metadata :dirty-count) 0)))
+         (activity (or (plist-get metadata :activity) "")))
     (list (ai-code-session-id session)
           (vector
            (ai-code-session-id session)
@@ -238,21 +289,25 @@ describe the session.  ID is optional and mainly useful when restoring state."
             (ai-code-session-backend session))
            branch
            status
-           dirty-count))))
+           dirty-count
+           activity))))
 
-(defun ai-code-session-dashboard--entries ()
-  "Return dashboard entries for all active sessions."
+(defun ai-code-session-dashboard--entries (&optional force-git)
+  "Return dashboard entries for all active sessions.
+FORCE-GIT is passed through to `ai-code-session-refresh'."
   (mapcar #'ai-code-session-dashboard--entry
-          (ai-code-session-refresh)))
+          (ai-code-session-refresh force-git)))
 
 (defun ai-code-session-dashboard--session-at-point ()
   "Return the dashboard session at point."
   (ai-code-session-get (tabulated-list-get-id)))
 
-(defun ai-code-session-dashboard-refresh ()
-  "Refresh the AI session dashboard."
-  (interactive)
-  (setq tabulated-list-entries (ai-code-session-dashboard--entries))
+(defun ai-code-session-dashboard-refresh (&optional force-git)
+  "Refresh the AI session dashboard.
+FORCE-GIT re-reads the git columns instead of reusing the cached values,
+which is what a refresh asked for by hand should do."
+  (interactive (list t))
+  (setq tabulated-list-entries (ai-code-session-dashboard--entries force-git))
   (tabulated-list-print t)
   (save-excursion
     (ai-code-session-dashboard--insert-footer)))
@@ -293,6 +348,30 @@ describe the session.  ID is optional and mainly useful when restoring state."
       (magit-status-setup-buffer repo-root)
     (user-error "No repository is associated with this session")))
 
+(defun ai-code-session-dashboard--start-auto-refresh ()
+  "Start the dashboard auto-refresh timer unless it is already running."
+  (when (and ai-code-session-dashboard-auto-refresh-interval
+             (not (memq ai-code-session-dashboard--timer timer-list)))
+    (setq ai-code-session-dashboard--timer
+          (run-with-timer ai-code-session-dashboard-auto-refresh-interval
+                          ai-code-session-dashboard-auto-refresh-interval
+                          #'ai-code-session-dashboard--auto-refresh))))
+
+(defun ai-code-session-dashboard--auto-refresh ()
+  "Refresh the dashboard while it is displayed, and stop once it is gone."
+  (let ((buffer (get-buffer ai-code-session-dashboard-buffer-name)))
+    (if (not (buffer-live-p buffer))
+        (ai-code-session-dashboard--cancel-auto-refresh)
+      (when (get-buffer-window buffer t)
+        (with-current-buffer buffer
+          (ai-code-session-dashboard-refresh))))))
+
+(defun ai-code-session-dashboard--cancel-auto-refresh ()
+  "Stop the dashboard auto-refresh timer."
+  (when ai-code-session-dashboard--timer
+    (cancel-timer ai-code-session-dashboard--timer)
+    (setq ai-code-session-dashboard--timer nil)))
+
 (defvar ai-code-session-dashboard-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map tabulated-list-mode-map)
@@ -313,13 +392,18 @@ describe the session.  ID is optional and mainly useful when restoring state."
          ("Backend" 14 t)
          ("Branch" 20 t)
          ("Status" 12 t)
-         ("Dirty files" 11 t)])
+         ("Dirty files" 11 t)
+         ;; Last and unbounded: the terminal titles it shows are as long
+         ;; as the CLI made them.
+         ("Activity" 0 t)])
   (setq tabulated-list-padding 2)
   ;; Keep shortcut hints visible at the bottom of the dashboard window.
   (setq-local mode-line-format
               (list " " (propertize ai-code-session-dashboard-shortcuts-hint
                                     'face 'mode-line)))
   (add-hook 'tabulated-list-revert-hook #'ai-code-session-dashboard-refresh nil t)
+  (add-hook 'kill-buffer-hook
+            #'ai-code-session-dashboard--cancel-auto-refresh nil t)
   (tabulated-list-init-header))
 
 ;;;###autoload
@@ -330,7 +414,8 @@ describe the session.  ID is optional and mainly useful when restoring state."
     (with-current-buffer buffer
       (ai-code-session-dashboard-mode)
       (ai-code-session-dashboard-refresh))
-    (pop-to-buffer buffer)))
+    (prog1 (pop-to-buffer buffer)
+      (ai-code-session-dashboard--start-auto-refresh))))
 
 (provide 'ai-code-session)
 

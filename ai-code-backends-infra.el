@@ -550,6 +550,50 @@ MULTILINE-INPUT-SEQUENCE configures `S-<return>' and `C-<return>' when non-nil."
      multiline-input-sequence)
     (ai-code-session-link--linkify-session-region (point-min) (point-max))))
 
+;;; Session Activity
+
+(defcustom ai-code-backends-infra-activity-idle-threshold 2.0
+  "Seconds of terminal silence after which a session reads as waiting.
+Only consulted for terminal backends that do not expose the OSC 0/2
+title, where recent output is the sole evidence the CLI is still working."
+  :type 'number
+  :group 'ai-code-backends-infra)
+
+(defun ai-code-backends-infra-session-activity (buffer)
+  "Return what the AI CLI in BUFFER is doing, or nil when BUFFER is dead.
+The CLIs encode their state in the terminal title -- a marker while they
+wait for you, a spinner while they work -- so where the terminal emulator
+keeps a title it is returned verbatim, unparsed.  Backends without one
+fall back to the coarser output-idle reading."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (or (ai-code-backends-infra--terminal-title)
+          (ai-code-backends-infra--idle-activity)))))
+
+(defun ai-code-backends-infra--terminal-title ()
+  "Return a non-blank terminal title for the current session buffer, or nil.
+A backend opts in by defining `ai-code-backends-infra-BACKEND-terminal-title'.
+Looked up directly rather than through
+`ai-code-backends-infra--terminal-dispatch' because an absent probe is a
+supported answer here, not the error that dispatch would signal."
+  (let ((probe (intern-soft
+                (format "ai-code-backends-infra-%s-terminal-title"
+                        (ai-code-backends-infra--current-terminal-backend)))))
+    (when (fboundp probe)
+      (let ((title (funcall probe)))
+        (and (stringp title)
+             (not (string-blank-p title))
+             title)))))
+
+(defun ai-code-backends-infra--idle-activity ()
+  "Return \"working\" or \"waiting\" from the current buffer's output timing."
+  (let ((last ai-code-backends-infra--last-meaningful-output-time))
+    (if (and last
+             (< (- (float-time) last)
+                ai-code-backends-infra-activity-idle-threshold))
+        "working"
+      "waiting")))
+
 ;;; Reflow and Window Management
 
 (defun ai-code-backends-infra--terminal-resize-handler (&optional backend)

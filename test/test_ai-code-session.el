@@ -366,6 +366,193 @@
        (when (buffer-live-p dashboard-buffer)
          (kill-buffer dashboard-buffer))))))
 
+(ert-deftest ai-code-test-session-refresh-reuses-cached-git-metadata ()
+  "Branch and dirty-count should survive a refresh without asking git again."
+  (ai-code-test-session--with-clean-registry
+   (let ((buffer (get-buffer-create "*codex[git-cache]*"))
+         (repo-root (make-temp-file "ai-code-session-git-cache-" t))
+         (branch-calls 0)
+         (ai-code-session-git-refresh-interval 60.0))
+     (unwind-protect
+         (cl-letf (((symbol-function 'get-buffer-process)
+                    (lambda (_buffer) 'mock-process))
+                   ((symbol-function 'process-live-p)
+                    (lambda (_process) t))
+                   ((symbol-function 'magit-get-current-branch)
+                    (lambda ()
+                      (cl-incf branch-calls)
+                      "feature/cache"))
+                   ((symbol-function 'magit-git-lines)
+                    (lambda (&rest _args) '("a"))))
+           (let ((session (ai-code-session-register
+                           :buffer buffer
+                           :backend "codex"
+                           :repo-root repo-root)))
+             (ai-code-session-refresh)
+             (ai-code-session-refresh)
+             (should (= branch-calls 1))
+             (setq session (ai-code-session-get (ai-code-session-id session)))
+             (should (equal (plist-get (ai-code-session-metadata session) :branch)
+                            "feature/cache"))
+             (ai-code-session-refresh t)
+             (should (= branch-calls 2))))
+       (when (buffer-live-p buffer)
+         (kill-buffer buffer))
+       (when (file-directory-p repo-root)
+         (delete-directory repo-root t))))))
+
+(ert-deftest ai-code-test-session-refresh-rereads-git-metadata-once-stale ()
+  "An expired git cache should be re-read on the next refresh."
+  (ai-code-test-session--with-clean-registry
+   (let ((buffer (get-buffer-create "*codex[git-stale]*"))
+         (repo-root (make-temp-file "ai-code-session-git-stale-" t))
+         (branch-calls 0)
+         (ai-code-session-git-refresh-interval 0))
+     (unwind-protect
+         (cl-letf (((symbol-function 'get-buffer-process)
+                    (lambda (_buffer) 'mock-process))
+                   ((symbol-function 'process-live-p)
+                    (lambda (_process) t))
+                   ((symbol-function 'magit-get-current-branch)
+                    (lambda ()
+                      (cl-incf branch-calls)
+                      "feature/stale"))
+                   ((symbol-function 'magit-git-lines)
+                    (lambda (&rest _args) '("a"))))
+           (ai-code-session-register
+            :buffer buffer
+            :backend "codex"
+            :repo-root repo-root)
+           (ai-code-session-refresh)
+           (ai-code-session-refresh)
+           (should (= branch-calls 2)))
+       (when (buffer-live-p buffer)
+         (kill-buffer buffer))
+       (when (file-directory-p repo-root)
+         (delete-directory repo-root t))))))
+
+(ert-deftest ai-code-test-session-dashboard-renders-activity-column ()
+  "Dashboard should show the activity reported by the terminal backend."
+  (ai-code-test-session--with-clean-registry
+   (let ((session-buffer (get-buffer-create "*claude[activity]*"))
+         (repo-root (make-temp-file "ai-code-dashboard-activity-" t))
+         dashboard-buffer)
+     (unwind-protect
+         (progn
+           (ai-code-session-register
+            :buffer session-buffer
+            :backend "claude-code"
+            :repo-root repo-root)
+           (cl-letf (((symbol-function 'get-buffer-process)
+                      (lambda (_buffer) 'mock-process))
+                     ((symbol-function 'process-live-p)
+                      (lambda (_process) t))
+                     ((symbol-function 'magit-get-current-branch)
+                      (lambda () "main"))
+                     ((symbol-function 'magit-git-lines)
+                      (lambda (&rest _args) nil))
+                     ((symbol-function 'ai-code-backends-infra-session-activity)
+                      (lambda (buffer)
+                        (should (eq buffer session-buffer))
+                        "* Waiting for your input"))
+                     ((symbol-function 'pop-to-buffer)
+                      (lambda (buffer &rest _args)
+                        (setq dashboard-buffer buffer)
+                        (get-buffer-window buffer))))
+             (ai-code-session-dashboard))
+           (with-current-buffer dashboard-buffer
+             (let ((entry (cadar tabulated-list-entries)))
+               (should (equal (aref entry 7) "* Waiting for your input")))))
+       (ai-code-session-dashboard--cancel-auto-refresh)
+       (when (buffer-live-p session-buffer)
+         (kill-buffer session-buffer))
+       (when (file-directory-p repo-root)
+         (delete-directory repo-root t))
+       (when (buffer-live-p dashboard-buffer)
+         (kill-buffer dashboard-buffer))))))
+
+(ert-deftest ai-code-test-session-dashboard-renders-empty-activity-without-backend ()
+  "Sessions with no activity reading should render an empty activity cell."
+  (ai-code-test-session--with-clean-registry
+   (let ((session-buffer (get-buffer-create "*codex[no-activity]*"))
+         (repo-root (make-temp-file "ai-code-dashboard-no-activity-" t))
+         dashboard-buffer)
+     (unwind-protect
+         (progn
+           (ai-code-session-register
+            :buffer session-buffer
+            :backend "codex"
+            :repo-root repo-root)
+           (cl-letf (((symbol-function 'get-buffer-process)
+                      (lambda (_buffer) 'mock-process))
+                     ((symbol-function 'process-live-p)
+                      (lambda (_process) t))
+                     ((symbol-function 'magit-get-current-branch)
+                      (lambda () "main"))
+                     ((symbol-function 'magit-git-lines)
+                      (lambda (&rest _args) nil))
+                     ((symbol-function 'ai-code-backends-infra-session-activity)
+                      (lambda (_buffer) nil))
+                     ((symbol-function 'pop-to-buffer)
+                      (lambda (buffer &rest _args)
+                        (setq dashboard-buffer buffer)
+                        (get-buffer-window buffer))))
+             (ai-code-session-dashboard))
+           (with-current-buffer dashboard-buffer
+             (let ((entry (cadar tabulated-list-entries)))
+               (should (equal (aref entry 7) "")))))
+       (ai-code-session-dashboard--cancel-auto-refresh)
+       (when (buffer-live-p session-buffer)
+         (kill-buffer session-buffer))
+       (when (file-directory-p repo-root)
+         (delete-directory repo-root t))
+       (when (buffer-live-p dashboard-buffer)
+         (kill-buffer dashboard-buffer))))))
+
+(ert-deftest ai-code-test-session-dashboard-auto-refresh-skips-hidden-dashboard ()
+  "The timer should leave an undisplayed dashboard alone."
+  (let ((buffer (get-buffer-create ai-code-session-dashboard-buffer-name))
+        (refreshed 0))
+    (unwind-protect
+        (cl-letf (((symbol-function 'ai-code-session-dashboard-refresh)
+                   (lambda (&rest _args) (cl-incf refreshed))))
+          (ai-code-session-dashboard--auto-refresh)
+          (should (= refreshed 0))
+          (set-window-buffer (selected-window) buffer)
+          (ai-code-session-dashboard--auto-refresh)
+          (should (= refreshed 1)))
+      (when (buffer-live-p buffer)
+        (kill-buffer buffer)))))
+
+(ert-deftest ai-code-test-session-dashboard-auto-refresh-stops-with-the-dashboard ()
+  "The timer should cancel itself once the dashboard buffer is gone."
+  (let ((existing (get-buffer ai-code-session-dashboard-buffer-name))
+        (ai-code-session-dashboard--timer nil))
+    (when existing (kill-buffer existing))
+    (setq ai-code-session-dashboard--timer (run-with-timer 60 60 #'ignore))
+    (unwind-protect
+        (progn
+          (ai-code-session-dashboard--auto-refresh)
+          (should-not ai-code-session-dashboard--timer))
+      (when ai-code-session-dashboard--timer
+        (cancel-timer ai-code-session-dashboard--timer)))))
+
+(ert-deftest ai-code-test-session-dashboard-starts-auto-refresh-timer ()
+  "Opening the dashboard should start the auto-refresh timer."
+  (ai-code-test-session--with-clean-registry
+   (let ((ai-code-session-dashboard--timer nil)
+         dashboard-buffer)
+     (unwind-protect
+         (cl-letf (((symbol-function 'pop-to-buffer)
+                    (lambda (buffer &rest _args)
+                      (setq dashboard-buffer buffer)
+                      (get-buffer-window buffer))))
+           (ai-code-session-dashboard)
+           (should (memq ai-code-session-dashboard--timer timer-list)))
+       (ai-code-session-dashboard--cancel-auto-refresh)
+       (when (buffer-live-p dashboard-buffer)
+         (kill-buffer dashboard-buffer))))))
+
 (provide 'test_ai-code-session)
 
 ;;; test_ai-code-session.el ends here

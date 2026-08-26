@@ -45,6 +45,7 @@ a more stable viewing experience when working with multiple windows."
 (declare-function eat-mode "eat" ())
 (declare-function eat-exec "eat" (&rest args))
 (declare-function eat-term-display-cursor "eat" (terminal))
+(declare-function eat-term-title "eat" (terminal))
 
 (defvar ai-code-backends-infra--session-terminal-backend)
 (defvar eat--semi-char-mode)
@@ -63,6 +64,11 @@ a more stable viewing experience when working with multiple windows."
   (and (bound-and-true-p eat-terminal)
        (or buffer-read-only
            (not (bound-and-true-p eat--semi-char-mode)))))
+
+(defun ai-code-backends-infra-eat-terminal-title ()
+  "Return the OSC 0/2 title Eat recorded for the current buffer, or nil."
+  (when (bound-and-true-p eat-terminal)
+    (eat-term-title eat-terminal)))
 
 (defun ai-code-backends-infra-eat-install-navigation-cursor-sync ()
   "Install cursor synchronization for Eat navigation mode."

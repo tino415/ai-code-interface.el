@@ -17,6 +17,8 @@
 (defvar vterm-copy-mode-hook)
 (defvar vterm--term)
 (defvar eat-term-name)
+(defvar eat-terminal)
+(defvar ghostel--title)
 (defvar ghostel-set-title-function)
 (defvar ghostel-kill-buffer-on-exit)
 (defvar ghostel--copy-mode-active)
@@ -4015,6 +4017,64 @@ The prefix argument should also force instance-name prompting."
                (lambda () (setq called t))))
       (ai-code-backends-infra--terminal-dispatch "install-navigation-cursor-sync")
       (should called))))
+
+(defmacro test-ai-code-backends-infra--with-session-buffer (backend &rest body)
+  "Run BODY in a temporary session buffer whose terminal backend is BACKEND."
+  (declare (indent 1))
+  `(let ((session-buffer (generate-new-buffer " *ai-code-activity*")))
+     (unwind-protect
+         (with-current-buffer session-buffer
+           (setq-local ai-code-backends-infra--session-terminal-backend ,backend)
+           ,@body)
+       (when (buffer-live-p session-buffer)
+         (kill-buffer session-buffer)))))
+
+(ert-deftest test-ai-code-backends-infra-activity-reports-eat-terminal-title ()
+  "Eat sessions should report the OSC title verbatim."
+  (test-ai-code-backends-infra--with-session-buffer 'eat
+    (cl-letf (((symbol-function 'eat-term-title)
+               (lambda (_terminal) "* Waiting for your input")))
+      (setq-local eat-terminal 'mock-terminal)
+      (should (equal (ai-code-backends-infra-session-activity (current-buffer))
+                     "* Waiting for your input")))))
+
+(ert-deftest test-ai-code-backends-infra-activity-reports-ghostel-terminal-title ()
+  "Ghostel should report its recorded title even with the rename disabled."
+  (test-ai-code-backends-infra--with-session-buffer 'ghostel
+    (setq-local ghostel--title "Claude is thinking")
+    (setq-local ghostel-set-title-function nil)
+    (should (equal (ai-code-backends-infra-session-activity (current-buffer))
+                   "Claude is thinking"))))
+
+(ert-deftest test-ai-code-backends-infra-activity-ignores-blank-terminal-title ()
+  "A blank title should not mask the idle reading."
+  (test-ai-code-backends-infra--with-session-buffer 'eat
+    (cl-letf (((symbol-function 'eat-term-title)
+               (lambda (_terminal) "   ")))
+      (setq-local eat-terminal 'mock-terminal)
+      (setq-local ai-code-backends-infra--last-meaningful-output-time
+                  (float-time))
+      (should (equal (ai-code-backends-infra-session-activity (current-buffer))
+                     "working")))))
+
+(ert-deftest test-ai-code-backends-infra-activity-falls-back-to-idle-heuristic ()
+  "Vterm has no title, so recent output decides between working and waiting."
+  (let ((ai-code-backends-infra-activity-idle-threshold 2.0))
+    (test-ai-code-backends-infra--with-session-buffer 'vterm
+      (setq-local ai-code-backends-infra--last-meaningful-output-time
+                  (float-time))
+      (should (equal (ai-code-backends-infra-session-activity (current-buffer))
+                     "working"))
+      (setq-local ai-code-backends-infra--last-meaningful-output-time
+                  (- (float-time) 30))
+      (should (equal (ai-code-backends-infra-session-activity (current-buffer))
+                     "waiting")))))
+
+(ert-deftest test-ai-code-backends-infra-activity-of-dead-buffer-is-nil ()
+  "A dead session buffer should report no activity rather than signal."
+  (let ((buffer (generate-new-buffer " *ai-code-activity-dead*")))
+    (kill-buffer buffer)
+    (should-not (ai-code-backends-infra-session-activity buffer))))
 
 (provide 'test_ai-code-backends-infra)
 
