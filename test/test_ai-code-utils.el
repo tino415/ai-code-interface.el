@@ -63,6 +63,177 @@
                (lambda (&optional _dir) nil)))
       (should (equal (ai-code--session-project-root) "/tmp/fallback/")))))
 
+;;; --- Project root detection ---
+
+(defmacro ai-code-test--with-known-roots (roots &rest body)
+  "Run BODY with project.el's registered project list stubbed to ROOTS."
+  (declare (indent 1))
+  `(cl-letf (((symbol-function 'project-known-project-roots)
+              (lambda () ,roots)))
+     ,@body))
+
+(defmacro ai-code-test--with-roots (git project &rest body)
+  "Run BODY with `magit-toplevel' stubbed to GIT and project.el to PROJECT.
+Either may be nil to simulate the corresponding backend finding nothing.
+No project is registered; `ai-code-test--with-known-roots' adds those."
+  (declare (indent 2))
+  `(ai-code-test--with-known-roots nil
+     (let ((default-directory "/tmp/fallback/"))
+       (cl-letf (((symbol-function 'magit-toplevel)
+                  (lambda (&optional _dir) ,git))
+                 ((symbol-function 'file-directory-p) (lambda (_dir) t))
+                 ((symbol-function 'file-truename) #'identity)
+                 ((symbol-function 'project-current)
+                  (lambda (&optional _maybe-prompt _dir)
+                    (when ,project (list 'vc 'Git ,project))))
+                 ((symbol-function 'project-root) (lambda (project) (nth 2 project))))
+         ,@body))))
+
+(ert-deftest test-ai-code-utils-detected-root-prefers-nested-project ()
+  "A project.el root inside the Git root wins under `innermost'."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots "/repo/" "/repo/apps/web/"
+      (should (equal (ai-code--detected-project-root) "/repo/apps/web/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-keeps-git-root-when-equal ()
+  "Matching roots leave the Git root untouched."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots "/repo/" "/repo/"
+      (should (equal (ai-code--detected-project-root) "/repo/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-ignores-unrelated-project ()
+  "A project.el root outside the Git root never displaces it."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots "/repo/" "/elsewhere/"
+      (should (equal (ai-code--detected-project-root) "/repo/")))
+    (ai-code-test--with-roots "/repo/apps/web/" "/repo/"
+      (should (equal (ai-code--detected-project-root) "/repo/apps/web/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-honors-git-setting ()
+  "`git' detection keeps the Git root even when project.el is deeper."
+  (let ((ai-code-project-root-detection 'git))
+    (ai-code-test--with-roots "/repo/" "/repo/apps/web/"
+      (should (equal (ai-code--detected-project-root) "/repo/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-honors-project-setting ()
+  "`project' detection takes project.el even when it is shallower."
+  (let ((ai-code-project-root-detection 'project))
+    (ai-code-test--with-roots "/repo/apps/web/" "/repo/"
+      (should (equal (ai-code--detected-project-root) "/repo/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-falls-back-to-single-backend ()
+  "Each backend answers alone when the other finds nothing."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots "/repo/" nil
+      (should (equal (ai-code--detected-project-root) "/repo/")))
+    (ai-code-test--with-roots nil "/proj/"
+      (should (equal (ai-code--detected-project-root) "/proj/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-nil-outside-any-project ()
+  "Neither backend finding a root must stay distinguishable from a hit."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots nil nil
+      (should-not (ai-code--detected-project-root))
+      ;; The session accessor still has to name a directory.
+      (should (equal (ai-code--session-project-root) "/tmp/fallback/")))))
+
+(ert-deftest test-ai-code-utils-detected-root-override-wins ()
+  "The buffer-local override outranks both backends."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-roots "/repo/" "/repo/apps/web/"
+      (let ((ai-code--session-project-root-override "/somewhere/else/"))
+        (should (equal (ai-code--detected-project-root) "/somewhere/else/"))))))
+
+(ert-deftest test-ai-code-utils-detected-root-uses-registered-project ()
+  "A registered project deeper than the Git root anchors the session.
+This is the shape of a repository holding one directory per host: Git and
+`project-current' both answer with the repository, and only
+`project--list' knows the subdirectory is a project of its own."
+  (let ((ai-code-project-root-detection 'innermost)
+        (default-directory "/home/u/system/martin@dev.local/"))
+    (ai-code-test--with-known-roots '("~/system/" "~/system/martin@dev.local/")
+      (cl-letf (((symbol-function 'magit-toplevel)
+                 (lambda (&optional _dir) "/home/u/system/"))
+                ((symbol-function 'expand-file-name)
+                 (lambda (name &optional _dir)
+                   (replace-regexp-in-string "\\`~/" "/home/u/" name)))
+                ((symbol-function 'file-directory-p) (lambda (_dir) t))
+                ((symbol-function 'file-truename) #'identity)
+                ((symbol-function 'project-current)
+                 (lambda (&optional _maybe-prompt _dir) (list 'vc 'Git "/home/u/system/")))
+                ((symbol-function 'project-root) (lambda (project) (nth 2 project))))
+        (should (equal (ai-code--detected-project-root)
+                       "/home/u/system/martin@dev.local/"))))))
+
+(ert-deftest test-ai-code-utils-detected-root-ignores-registered-ancestor ()
+  "A registered project shallower than the Git root leaves it alone.
+Registering a directory of repositories must not pull sessions up out of
+the repository they were opened in."
+  (let ((ai-code-project-root-detection 'innermost))
+    (ai-code-test--with-known-roots '("/parent/")
+      (let ((default-directory "/parent/repo/"))
+        (cl-letf (((symbol-function 'magit-toplevel)
+                   (lambda (&optional _dir) "/parent/repo/"))
+                  ((symbol-function 'file-directory-p) (lambda (_dir) t))
+                  ((symbol-function 'file-truename) #'identity)
+                  ((symbol-function 'project-current)
+                   (lambda (&optional _maybe-prompt _dir) nil)))
+          (should (equal (ai-code--detected-project-root) "/parent/repo/")))))))
+
+(ert-deftest test-ai-code-utils-known-root-skips-remote-entries ()
+  "Remote entries must never be expanded: Tramp would dial the host.
+The project list routinely names hosts that are unreachable, and this
+runs on every completion keystroke."
+  (let ((default-directory "/local/repo/sub/")
+        (expanded '()))
+    (cl-letf (((symbol-function 'project-known-project-roots)
+               (lambda () '("/rpc:user@host:~/services/" "/local/repo/sub/")))
+              ((symbol-function 'file-truename) #'identity)
+              ((symbol-function 'expand-file-name)
+               (lambda (name &optional _dir) (push name expanded) name)))
+      (should (equal (ai-code--known-project-root) "/local/repo/sub/"))
+      (should-not (seq-find (lambda (name) (string-prefix-p "/rpc:" name))
+                            expanded)))))
+
+(ert-deftest test-ai-code-utils-detected-root-git-setting-ignores-registered ()
+  "`git' detection stays on the Git root whatever is registered."
+  (let ((ai-code-project-root-detection 'git)
+        (default-directory "/repo/sub/"))
+    (ai-code-test--with-known-roots '("/repo/sub/")
+      (cl-letf (((symbol-function 'magit-toplevel)
+                 (lambda (&optional _dir) "/repo/"))
+                ((symbol-function 'file-directory-p) (lambda (_dir) t))
+                ((symbol-function 'file-truename) #'identity)
+                ((symbol-function 'project-current)
+                 (lambda (&optional _maybe-prompt _dir) nil)))
+        (should (equal (ai-code--detected-project-root) "/repo/"))))))
+
+;;; --- Prompt paths ---
+
+(ert-deftest test-ai-code-utils-prompt-path-relative-inside-root ()
+  "A file under the root is rendered relative to it."
+  (let ((root (file-name-as-directory
+               (file-truename (make-temp-file "ai-code-prompt-path-" t)))))
+    (unwind-protect
+        (let ((file (expand-file-name "src/main.el" root)))
+          (make-directory (file-name-directory file) t)
+          (with-temp-file file (insert "content"))
+          (should (equal (ai-code--prompt-path file root) "src/main.el")))
+      (ignore-errors (delete-directory root t)))))
+
+(ert-deftest test-ai-code-utils-prompt-path-absolute-outside-root ()
+  "A file outside the root keeps its absolute path so it still resolves."
+  (let ((root (file-name-as-directory
+               (file-truename (make-temp-file "ai-code-prompt-path-" t))))
+        (sibling (file-name-as-directory
+                  (file-truename (make-temp-file "ai-code-prompt-other-" t)))))
+    (unwind-protect
+        (let ((file (expand-file-name "main.el" sibling)))
+          (with-temp-file file (insert "content"))
+          (should (equal (ai-code--prompt-path file root) file)))
+      (ignore-errors (delete-directory root t))
+      (ignore-errors (delete-directory sibling t)))))
+
 (ert-deftest test-ai-code-utils-files-dir-name-is-string ()
   "ai-code-files-dir-name should be a non-empty string constant."
   (should (stringp ai-code-files-dir-name))
@@ -81,6 +252,26 @@
     (cl-letf (((symbol-function 'magit-toplevel)
                (lambda (&optional _dir) nil)))
       (should (equal (ai-code--get-files-directory) "/tmp/no-git/")))))
+
+(ert-deftest test-ai-code-utils-get-files-directory-under-subproject ()
+  "Task files follow the session root into a monorepo subproject."
+  (cl-letf (((symbol-function 'ai-code--detected-project-root)
+             (lambda (&optional _dir) "/repo/apps/web/"))
+            ((symbol-function 'ai-code--worktree-main-repo-root) (lambda () nil))
+            ((symbol-function 'ai-code--git-root) (lambda (&optional _dir) "/repo/")))
+    (should (equal (ai-code--get-files-directory)
+                   "/repo/apps/web/.ai.code.files"))))
+
+(ert-deftest test-ai-code-utils-get-files-directory-maps-worktree-subproject ()
+  "A worktree subproject shares task files with the same subproject upstream."
+  (cl-letf (((symbol-function 'ai-code--detected-project-root)
+             (lambda (&optional _dir) "/wt/apps/web/"))
+            ((symbol-function 'ai-code--worktree-main-repo-root)
+             (lambda () "/repo/"))
+            ((symbol-function 'ai-code--git-root) (lambda (&optional _dir) "/wt/"))
+            ((symbol-function 'file-directory-p) (lambda (_dir) t)))
+    (should (equal (ai-code--get-files-directory)
+                   "/repo/apps/web/.ai.code.files"))))
 
 (ert-deftest test-ai-code-utils-ensure-files-directory-creates-dir ()
   "ensure-files-directory should create the directory if needed."

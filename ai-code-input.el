@@ -326,7 +326,11 @@ END-POS defaults to the current '#' position."
                                (< start end)
                                (buffer-substring-no-properties start end))))
       (when relative-path
-        (let ((file (expand-file-name relative-path git-root)))
+        ;; The @path was rendered against the session root, so it resolves
+        ;; from there; containment stays repo-wide so a sibling project's
+        ;; absolute path still passes.
+        (let ((file (expand-file-name relative-path
+                                      (ai-code--session-project-root))))
           (when (and (file-regular-p file)
                      (string-prefix-p git-root (file-truename file)))
             file))))))
@@ -410,7 +414,7 @@ annotation via `completion-extra-properties'."
              (ai-code--comment-context-p)
              (buffer-file-name)
              (not (minibufferp))
-             (ai-code--git-root))
+             (ai-code--detected-project-root))
     (let ((end (point))
           (start (save-excursion
                    (skip-chars-backward "A-Za-z0-9_./-")
@@ -448,7 +452,7 @@ annotation via `completion-extra-properties'."
              (fboundp 'ai-code-backends-infra--session-buffer-p)
              (ai-code-backends-infra--session-buffer-p (current-buffer))
              (not (minibufferp))
-             (ai-code--git-root))
+             (ai-code--detected-project-root))
     (pcase (char-before)
       (?@
        (let ((candidates (ai-code--prompt-filepath-candidates)))
@@ -472,7 +476,7 @@ annotation via `completion-extra-properties'."
               (fboundp 'ai-code-backends-infra--session-buffer-p)
               (ai-code-backends-infra--session-buffer-p (current-buffer))
               (not (minibufferp))
-              (ai-code--git-root))))
+              (ai-code--detected-project-root))))
     (ai-code-backends-infra--terminal-send-string "@")
     (when should-complete
       (let ((candidates (ai-code--prompt-filepath-candidates)))
@@ -492,7 +496,7 @@ annotation via `completion-extra-properties'."
                (fboundp 'ai-code-backends-infra--session-buffer-p)
                (ai-code-backends-infra--session-buffer-p (current-buffer))
                (not (minibufferp))
-               (ai-code--git-root)))
+               (ai-code--detected-project-root)))
          (file (and should-complete
                     (ai-code--hash-completion-target-file (point)))))
     (ai-code-backends-infra--terminal-send-string "#")

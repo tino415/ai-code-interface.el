@@ -915,7 +915,8 @@ is between the function definition and its body."
                      (if (eq feature 'flycheck)
                          t
                        (funcall original-featurep feature subfeature))))
-                  ((symbol-function 'ai-code--git-root) (lambda () "/tmp/project"))
+                  ((symbol-function 'ai-code--session-project-root)
+                   (lambda () "/tmp/project/"))
                 ((symbol-function 'ai-code--choose-flycheck-scope)
                  (lambda () (list (point-min) (point-max) "current line (1)")))
                 ((symbol-function 'ai-code-flycheck--get-errors-in-scope)

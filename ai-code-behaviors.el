@@ -192,22 +192,24 @@ Pending presets are shown in mode-line but not committed until first prompt.")
   "Hash table of last processed prompts per project root.
 Key: project root, Value: plist (:original ORIG :processed PROC :behaviors BEH).")
 
-(declare-function ai-code--git-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--detected-project-root "ai-code-utils" (&optional dir))
 
 (defvar ai-code--active-constraint-bundles)
 (defvar ai-code--behavior-presets)
 (defvar ai-code-behaviors-gptel-agent-auto-classify)
 
 (defun ai-code--behaviors-project-root (&optional buffer)
-  "Return git root for BUFFER, or current buffer if nil.
+  "Return the session project root for BUFFER, or current buffer if nil.
 For gptel-agent buffers, falls back to extracting project from buffer name.
 Returns nil if not in a project (prevents state leakage between projects)."
   (if (bufferp buffer)
       (with-current-buffer buffer
-        (or (and (fboundp 'ai-code--git-root) (ai-code--git-root))
+        (or (and (fboundp 'ai-code--detected-project-root)
+                 (ai-code--detected-project-root))
             (and (fboundp 'ai-code--behaviors-extract-project-from-buffer-name)
                  (ai-code--behaviors-extract-project-from-buffer-name))))
-    (or (and (fboundp 'ai-code--git-root) (ai-code--git-root))
+    (or (and (fboundp 'ai-code--detected-project-root)
+             (ai-code--detected-project-root))
         (and (fboundp 'ai-code--behaviors-extract-project-from-buffer-name)
              (ai-code--behaviors-extract-project-from-buffer-name)))))
 

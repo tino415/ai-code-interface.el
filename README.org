@@ -459,6 +459,42 @@ To transfer development work between different AI coding backends (e.g., from Co
 
 ** AI coding CLI backend
 
+*** Session project root
+    A session runs in, and resolves its `@path' references against, the project
+    root of the buffer you start it from.  `ai-code-project-root-detection'
+    decides how that root is found:
+
+    - `innermost' (default): the deepest root inside the Git root that either
+      project.el reports or you have already registered as a project.  A
+      subdirectory of a repository that is a project in its own right therefore
+      gets its own session, its own `.ai.code.files', and its own behaviors
+      state.
+    - `project': always prefer project.el.
+    - `git': always use the Git root.
+
+    Under `innermost' there are two ways a subdirectory becomes a session root,
+    and you may already have the first:
+
+    1. It is in project.el's list of known projects -- anything you have opened
+       with `project-switch-project' is.  This needs no configuration, and is
+       enough for a repository that holds several projects (one directory per
+       host, one per service) to give each its own session.
+    2. `project-current' itself recognises it.  That needs a marker, and unlike
+       the first it also makes every other project.el command agree:
+
+    #+begin_src emacs-lisp
+      (setq project-vc-extra-root-markers '("mix.exs"))
+    #+end_src
+
+    Markers are global and blunt -- every directory holding one becomes a root,
+    including the apps of an Elixir umbrella or a Phoenix app's
+    `assets/package.json'.  Pick them narrowly, or set them per repository from
+    a `.dir-locals.el'.
+
+    Files outside the session root are still offered for completion; they are
+    inserted as absolute paths so the agent resolves them from its own working
+    directory.
+
 *** Backend Configuration
     This package acts as a generic interface that requires a backend AI assistant package to function. You can configure it to work with different backends.
 

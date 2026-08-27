@@ -26,7 +26,7 @@
 (declare-function ai-code--scope-context-for-region "ai-code-utils" (beg end))
 (declare-function ai-code--format-scope-context "ai-code-utils" (context))
 (declare-function ai-code--class-only-scope-context "ai-code-utils" (context))
-(declare-function ai-code--git-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--prompt-path "ai-code-utils" (file &optional root))
 (declare-function ai-code--get-git-relative-paths "ai-code-discussion")
 (declare-function ai-code--get-region-location-info "ai-code-discussion")
 (declare-function ai-code--format-repo-context-info "ai-code-utils")
@@ -847,8 +847,7 @@ or whole file.  Requires the `flycheck` package to be installed and available."
   (when (bound-and-true-p flycheck-mode)
     (if (null flycheck-current-errors)
         (message "No Flycheck errors found in the current buffer.")
-      (let* ((git-root (or (ai-code--git-root) default-directory))
-             (rel-file (file-relative-name buffer-file-name git-root))
+      (let* ((rel-file (ai-code--prompt-path buffer-file-name))
              ;; determine start/end/scope-description via helper
              (scope-data (ai-code--choose-flycheck-scope))
              (start (nth 0 scope-data))

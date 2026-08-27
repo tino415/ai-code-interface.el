@@ -438,7 +438,7 @@
                 ((symbol-function 'ai-code-read-string)
                  (lambda (_prompt &optional initial-input _candidates)
                    initial-input))
-                ((symbol-function 'ai-code--git-root)
+                ((symbol-function 'ai-code--detected-project-root)
                  (lambda (&optional _dir) "/repo/"))
                 ((symbol-function 'ai-code--insert-prompt)
                  (lambda (text)

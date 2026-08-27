@@ -3,6 +3,7 @@
 
 ** Main branch change
 - Add an Activity column and auto-refresh to the AI session dashboard
+- Anchor sessions on the innermost project.el or registered project root via `ai-code-project-root-detection', so a subproject of a repository gets its own session, task files and behaviors state
 - Harden Uncle Bob harness (and +) against false-green checks
 - Add commit current changes workflow
 - Fix: adapt to ghostel 0.47+ link-detection API change

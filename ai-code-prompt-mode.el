@@ -401,13 +401,13 @@ that should be recorded in the prompt history file."
 
 (defun ai-code--find-project-session-buffers ()
   "Return terminal-managed AI session buffers associated with the current project."
-  (when-let ((git-root (ai-code--git-root)))
+  (when-let ((root (ai-code--detected-project-root)))
     (cl-remove-if-not
      (lambda (buf)
        (and (ai-code-backends-infra--session-buffer-p buf)
             (buffer-local-value
              'ai-code-backends-infra--session-terminal-backend buf)
-            (ai-code-backends-infra--session-buffer-matches-directory-p buf git-root)))
+            (ai-code-backends-infra--session-buffer-matches-directory-p buf root)))
      (buffer-list))))
 
 (defun ai-code--prompt-choose-target-session ()
@@ -491,32 +491,32 @@ sending the prompt."
               :filter-args
               #'ai-code--filter-prompt-suffix-args))
 
-(defun ai-code--process-word-for-filepath (word git-root-truename)
+(defun ai-code--process-word-for-filepath (word root)
   "Process a single WORD, converting it to relative path with @ prefix.
 WORD is the text to process.
-GIT-ROOT-TRUENAME is the true name of the git repository root.
-If WORD is a file path, it's converted to a relative path."
+ROOT is the normalized directory the agent resolves paths against.
+If WORD is a file path under ROOT, it's converted to a relative path."
   (if (or (string= word ".") (string= word ".."))
       word
     (let* ((expanded-word (expand-file-name word))
            (expanded-word-truename (file-truename expanded-word)))
       (if (and (file-exists-p expanded-word)
-               (string-prefix-p git-root-truename expanded-word-truename))
-          (concat "@" (file-relative-name expanded-word-truename git-root-truename))
+               (string-prefix-p root expanded-word-truename))
+          (concat "@" (file-relative-name expanded-word-truename root))
         word))))
 
 (defun ai-code--preprocess-prompt-text (prompt-text)
   "Preprocess PROMPT-TEXT to replace file paths with relative paths.
 The function checks each non-whitespace token in the prompt; if a token is a
-file path within the current git repository it is replaced with a relative
+file path within the session project root it is replaced with a relative
 path prefixed with @.  Original whitespace is preserved.
 NOTE: This does not handle file paths containing spaces."
-  (if-let* ((git-root-truename (ai-code--git-root)))
+  (if-let* ((root (ai-code--detected-project-root)))
       (replace-regexp-in-string
        "[^ \t\n]+"
-       (lambda (word) (ai-code--process-word-for-filepath word git-root-truename))
+       (lambda (word) (ai-code--process-word-for-filepath word root))
        prompt-text t t)
-    ;; Not in a git repo, return original prompt
+    ;; Not in a project, return original prompt
     prompt-text))
 
 (defun ai-code--file-in-git-repo-p (file git-root-truename)
@@ -526,9 +526,9 @@ NOTE: This does not handle file paths containing spaces."
       (and (file-regular-p truename)
            (string-prefix-p git-root-truename truename)))))
 
-(defun ai-code--relative-filepath (file git-root-truename)
-  "Return FILE relative to GIT-ROOT-TRUENAME, prefixed with '@'."
-  (concat "@" (file-relative-name (file-truename file) git-root-truename)))
+(defun ai-code--relative-filepath (file root)
+  "Return FILE relative to ROOT, prefixed with '@'."
+  (concat "@" (file-relative-name (file-truename file) root)))
 
 (defun ai-code--normalize-path (file)
   "Return normalized absolute path for FILE.
@@ -538,18 +538,21 @@ If FILE exists, return its truename.  Otherwise return expanded path."
         (file-truename full)
       full)))
 
-(defun ai-code--candidate-path (file git-root-truename)
-  "Return completion candidate for FILE.
-Return '@'-prefixed path relative to GIT-ROOT-TRUENAME when FILE is under
-that root, otherwise return the absolute path."
+(defun ai-code--candidate-path (file root)
+  "Return completion candidate for FILE as the agent resolves it from ROOT.
+Return '@'-prefixed path relative to ROOT when FILE is under that root,
+otherwise return the absolute path."
   (let ((full-truename (ai-code--normalize-path file)))
-    (if (string-prefix-p git-root-truename full-truename)
-        (ai-code--relative-filepath full-truename git-root-truename)
+    (if (string-prefix-p root full-truename)
+        (ai-code--relative-filepath full-truename root)
       full-truename)))
 
-(defun ai-code--current-frame-dired-paths (git-root-truename)
-  "Return Dired directory candidates from current frame under GIT-ROOT-TRUENAME."
-  (let ((paths '()))
+(defun ai-code--current-frame-dired-paths (git-root-truename &optional prompt-root)
+  "Return Dired directory candidates from current frame under GIT-ROOT-TRUENAME.
+Candidates are rendered against PROMPT-ROOT, the directory the agent
+resolves paths from; it defaults to GIT-ROOT-TRUENAME."
+  (let ((prompt-root (or prompt-root git-root-truename))
+        (paths '()))
     (dolist (win (window-list nil 'no-minibuffer))
       (with-current-buffer (window-buffer win)
         (when (derived-mode-p 'dired-mode)
@@ -563,9 +566,7 @@ that root, otherwise return the absolute path."
                        (not (ai-code--git-ignored-repo-file-p
                              dir
                              git-root-truename)))
-              (push (ai-code--relative-filepath dir
-                                                git-root-truename)
-                    paths))))))
+              (push (ai-code--candidate-path dir prompt-root) paths))))))
     (nreverse (delete-dups paths))))
 
 (defun ai-code--visible-window-files ()
@@ -579,10 +580,12 @@ that root, otherwise return the absolute path."
           (push file files))))
     (nreverse (delete-dups files))))
 
-(defun ai-code--recent-buffer-paths (git-root-truename)
+(defun ai-code--recent-buffer-paths (git-root-truename &optional prompt-root)
   "Return candidate paths for most recent 5 visited buffers.
-GIT-ROOT-TRUENAME is the normalized Git root."
-  (let ((files '())
+GIT-ROOT-TRUENAME is the normalized Git root.  PROMPT-ROOT is the
+directory the agent resolves paths from, defaulting to GIT-ROOT-TRUENAME."
+  (let ((prompt-root (or prompt-root git-root-truename))
+        (files '())
         (count 0))
     (dolist (buf (buffer-list))
       (when (< count 5)
@@ -599,7 +602,7 @@ GIT-ROOT-TRUENAME is the normalized Git root."
                 (push file files)
                 (setq count (1+ count))))))))
     (mapcar (lambda (file)
-              (ai-code--candidate-path file git-root-truename))
+              (ai-code--candidate-path file prompt-root))
             (nreverse files))))
 
 (defun ai-code--buffer-file-list (git-root-truename &optional skip-files)
@@ -628,26 +631,30 @@ GIT-ROOT-TRUENAME is the normalized Git root."
     (nreverse result)))
 
 (defun ai-code--prompt-filepath-candidates ()
-  "Return file path candidates for prompt completion."
+  "Return file path candidates for prompt completion.
+Files are gathered across the whole repository, but rendered against the
+session project root so the agent resolves them from its own working
+directory; anything outside that root is offered as an absolute path."
   (when-let ((git-root-truename (ai-code--git-root)))
-    (let* ((current-file (buffer-file-name (current-buffer)))
+    (let* ((prompt-root (ai-code--session-project-root))
+           (current-file (buffer-file-name (current-buffer)))
            (current-frame-dired-paths
-            (ai-code--current-frame-dired-paths git-root-truename))
+            (ai-code--current-frame-dired-paths git-root-truename prompt-root))
            (visible-files (ai-code--visible-window-files))
            (skip-files (mapcar #'ai-code--normalize-path visible-files))
            (buffer-files (ai-code--buffer-file-list git-root-truename skip-files))
            (recent-files (ai-code--repo-recent-files git-root-truename))
            (ignore-prefix (concat "@" ai-code-files-dir-name "/"))
            (visible-paths (mapcar (lambda (file)
-                                    (ai-code--candidate-path file git-root-truename))
+                                    (ai-code--candidate-path file prompt-root))
                                   visible-files))
            (recent-buffer-paths
-            (ai-code--recent-buffer-paths git-root-truename))
+            (ai-code--recent-buffer-paths git-root-truename prompt-root))
            (buffer-paths (mapcar (lambda (file)
-                                   (ai-code--candidate-path file git-root-truename))
+                                   (ai-code--candidate-path file prompt-root))
                                  buffer-files))
            (recent-paths (mapcar (lambda (file)
-                                   (ai-code--candidate-path file git-root-truename))
+                                   (ai-code--candidate-path file prompt-root))
                                  recent-files))
            (combined (append current-frame-dired-paths
                              visible-paths
@@ -659,13 +666,13 @@ GIT-ROOT-TRUENAME is the normalized Git root."
       (dolist (item deduped)
         (unless (or (string-prefix-p ignore-prefix item)
                     (and current-file
-                         (string= item (ai-code--relative-filepath current-file git-root-truename))))
+                         (string= item (ai-code--candidate-path current-file prompt-root))))
           (push item filtered)))
       (nreverse filtered))))
 
 (defun ai-code--prompt-filepath-capf ()
   "Provide completion candidates for @file paths in prompt buffer."
-  (when (and (not (minibufferp)) (ai-code--git-root))
+  (when (and (not (minibufferp)) (ai-code--detected-project-root))
     (let ((end (point))
           (start (save-excursion
                    (skip-chars-backward "A-Za-z0-9_./-")
@@ -848,9 +855,7 @@ exist, prompt once to optionally include them as well."
 
 (defun ai-code--build-note-search-prompt (scopes search-description)
   "Build a prompt for searching SCOPES for SEARCH-DESCRIPTION."
-  (let ((git-root-truename
-         (when-let ((git-root (ai-code--git-root)))
-           (file-truename git-root))))
+  (let ((prompt-root (ai-code--detected-project-root)))
     (format
      "Search my notes and related files for: %s\n\
 Search scope paths:\n%s\n\
@@ -861,8 +866,8 @@ Return the most relevant paths, matched excerpts, and a concise answer."
      (mapconcat
       (lambda (scope)
         (format "- %s"
-                 (if git-root-truename
-                     (ai-code--candidate-path scope git-root-truename)
+                 (if prompt-root
+                     (ai-code--candidate-path scope prompt-root)
                    scope)))
        scopes "\n"))))
 
