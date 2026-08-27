@@ -42,6 +42,24 @@
 (defvar-local ai-code--session-project-root-override nil
   "Explicit session project root associated with the current buffer.")
 
+(defcustom ai-code-project-root-detection 'innermost
+  "How the project root anchoring AI sessions is resolved.
+`innermost' takes the deepest root inside the Git root that either
+project.el reports or the user has already registered as a project, so a
+subdirectory of a repository that is a project in its own right gets its
+own session.  `project' always prefers project.el.  `git' keeps the Git
+root, the behavior before this option existed.
+
+Registering a directory as a project -- visiting it with
+`project-switch-project', or any other route into `project--list' -- is
+therefore enough for `innermost' to anchor there.  Teaching
+`project-current' itself about it, via `project-vc-extra-root-markers',
+additionally makes every other project.el command agree."
+  :type '(choice (const :tag "Innermost of project.el and Git" innermost)
+                 (const :tag "project.el, then Git" project)
+                 (const :tag "Git only" git))
+  :group 'ai-code)
+
 ;;; Path Utilities
 
 (defconst ai-code-files-dir-name ".ai.code.files"
@@ -76,32 +94,129 @@ main repo root from it."
            (ignore-errors (projectile-project-root)))
       (ai-code--git-root)))
 
+(defun ai-code--project-el-root (&optional dir)
+  "Return the normalized project.el root for DIR, or nil.
+DIR defaults to `default-directory' and may name a file, which is
+resolved to its containing directory."
+  (let* ((dir (or dir default-directory))
+         (dir (if (file-directory-p dir)
+                  dir
+                (file-name-directory (expand-file-name dir)))))
+    (when-let* ((project (ignore-errors (project-current nil dir))))
+      (file-name-as-directory (file-truename (project-root project))))))
+
+(defun ai-code--dir-contains-p (root path)
+  "Return non-nil when PATH is ROOT itself or lies under it.
+Both are compared as normalized strings rather than through
+`file-in-directory-p', which needs them to exist on disk and costs a
+stat on every call."
+  (and root path
+       (string-prefix-p (file-name-as-directory root)
+                        (file-name-as-directory path))))
+
+(defun ai-code--known-project-root (&optional dir)
+  "Return the innermost project.el-registered root containing DIR, or nil.
+`project-current' only ever reports a VCS root, but `project--list'
+records the directories already registered as projects.  That is where a
+repository holding several projects says so without any extra markers."
+  (let* ((dir (or dir default-directory))
+         (remote (file-remote-p dir))
+         (expanded (file-name-as-directory (expand-file-name dir)))
+         (resolved (if remote
+                       expanded
+                     (file-name-as-directory (file-truename expanded))))
+         best)
+    (dolist (root (ignore-errors (project-known-project-roots)))
+      ;; `file-remote-p' is a syntactic test.  Expanding a remote entry
+      ;; instead hands it to Tramp, which dials the host -- the list is
+      ;; consulted at completion speed and may name hosts that are down.
+      (when (equal remote (file-remote-p root))
+        ;; `expand-file-name' only: `file-truename' per entry would stat
+        ;; the whole list on every keystroke.
+        (let ((root (file-name-as-directory (expand-file-name root))))
+          (when (and (or (string-prefix-p root expanded)
+                         (string-prefix-p root resolved))
+                     (> (length root) (length (or best ""))))
+            (setq best root)))))
+    best))
+
+(defun ai-code--innermost-root (git-root &rest candidates)
+  "Return the deepest of CANDIDATES nested inside GIT-ROOT.
+GIT-ROOT is the floor, so a candidate lying outside it -- a project.el
+root spanning several repositories -- never displaces the repository the
+session was opened in."
+  (let ((best git-root))
+    (dolist (candidate (delq nil candidates))
+      (when (and (or (null git-root)
+                     (ai-code--dir-contains-p git-root candidate))
+                 (or (null best)
+                     (> (length candidate) (length best))))
+        (setq best candidate)))
+    best))
+
+(defun ai-code--detected-project-root (&optional dir)
+  "Return the project root anchoring AI sessions for DIR, or nil.
+The current buffer override wins; otherwise
+`ai-code-project-root-detection' arbitrates between the project.el root
+and the Git root.  Returns nil when DIR belongs to neither, which callers
+use to tell \"no project\" apart from \"the project is here\"."
+  (when-let* ((root
+               (or ai-code--session-project-root-override
+                   (let ((git-root (ai-code--git-root dir))
+                         (project-root (ai-code--project-el-root dir)))
+                     (pcase ai-code-project-root-detection
+                       ('git (or git-root project-root))
+                       ('project (or project-root git-root))
+                       (_ (ai-code--innermost-root
+                           git-root project-root
+                           (ai-code--known-project-root dir))))))))
+    (file-name-as-directory root)))
+
 (defun ai-code--session-project-root ()
-  "Return the best available project root for the current session.
-Uses the current buffer override first, then Git root, project.el, and
-finally `default-directory'."
-  (or ai-code--session-project-root-override
-      (ai-code--git-root)
-      (when-let ((project (ignore-errors (project-current nil default-directory))))
-        (expand-file-name (project-root project)))
+  "Return the project root the AI session runs in.
+Falls back to `default-directory' when there is no project at all."
+  (or (ai-code--detected-project-root)
       (expand-file-name default-directory)))
+
+(defun ai-code--prompt-path (file &optional root)
+  "Return FILE as the agent sees it from ROOT.
+Relative to ROOT when FILE is inside it, absolute otherwise, so a
+reference to a sibling project still resolves.  ROOT defaults to
+`ai-code--session-project-root'."
+  (let ((absolute (file-truename (expand-file-name file)))
+        (root (file-name-as-directory
+               (or root (ai-code--session-project-root)))))
+    (if (ai-code--dir-contains-p root absolute)
+        (file-relative-name absolute root)
+      absolute)))
 
 (defun ai-code--set-session-project-root (root)
   "Associate the current buffer's AI sessions with ROOT."
   (setq-local ai-code--session-project-root-override
               (file-truename (expand-file-name root))))
 
+(defun ai-code--main-repo-counterpart (root)
+  "Return ROOT relocated into the main repository when inside a worktree.
+Keeps ROOT's position within the repository, so a subproject of a
+worktree maps onto the same subproject of the main repository."
+  (let ((worktree-root (ai-code--git-root))
+        (main-repo-root (ai-code--worktree-main-repo-root)))
+    (if (and worktree-root main-repo-root
+             (ai-code--dir-contains-p worktree-root root))
+        (expand-file-name (file-relative-name root worktree-root)
+                          main-repo-root)
+      root)))
+
 (defun ai-code--get-files-directory ()
   "Get the task directory path.
-If inside a git worktree, return `.ai.code.files/' under the main
-repository root so task files are shared across worktrees.
-If in a regular git repository, return `.ai.code.files/' under git root.
-Otherwise, return the current `default-directory'."
-  (let ((root (or (ai-code--worktree-main-repo-root)
-                  (ai-code--git-root))))
-    (if root
-        (expand-file-name ai-code-files-dir-name root)
-      default-directory)))
+Anchored at the session project root, so a monorepo subproject keeps its
+own task files.  Inside a git worktree the path is mapped onto the main
+repository so task files stay shared across worktrees.
+Outside any project, return the current `default-directory'."
+  (if-let ((root (ai-code--detected-project-root)))
+      (expand-file-name ai-code-files-dir-name
+                        (ai-code--main-repo-counterpart root))
+    default-directory))
 
 (defun ai-code--ensure-files-directory ()
   "Ensure the task directory exists and return its path."

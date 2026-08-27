@@ -32,6 +32,8 @@
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode")
 (declare-function ai-code--ensure-files-directory "ai-code-utils")
 (declare-function ai-code--git-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--detected-project-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--prompt-path "ai-code-utils" (file &optional root))
 (declare-function ai-code--format-repo-context-info "ai-code-utils")
 (declare-function ai-code--pull-or-review-action-choice "ai-code-github")
 (declare-function ai-code--pull-or-review-source-instruction "ai-code-github"
@@ -296,13 +298,13 @@ CLIPBOARD-CONTEXT is optional clipboard text to append as context."
     (ai-code--insert-prompt final-prompt)))
 
 (defun ai-code--get-git-relative-paths (file-paths)
-  "Convert absolute FILE-PATHS to git repository relative paths.
-Returns a list of relative paths from the git repository root."
+  "Convert absolute FILE-PATHS to paths the agent can resolve.
+Relative to the session project root, absolute for anything outside it."
   (when file-paths
-    (let ((git-root (ai-code--git-root)))
-      (when git-root
+    (let ((root (ai-code--detected-project-root)))
+      (when root
         (mapcar (lambda (file-path)
-                  (file-relative-name file-path git-root))
+                  (ai-code--prompt-path file-path root))
                 file-paths)))))
 
 (defun ai-code--get-region-location-info (region-beginning region-end)

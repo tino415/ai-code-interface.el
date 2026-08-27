@@ -14,14 +14,16 @@
 (defvar ai-code-test-mock-project-root "/tmp/ai-code-test-project"
   "Mock project root for testing.")
 
-(defun ai-code-test--mock-git-root ()
+(defun ai-code-test--mock-git-root (&optional _dir)
   "Return mock git root for testing."
   ai-code-test-mock-project-root)
 
 (defmacro ai-code-test-with-mock-project (&rest body)
-  "Execute BODY with mocked git root for project isolation."
+  "Execute BODY with mocked project root for project isolation."
   `(let ((ai-code--git-root #'ai-code-test--mock-git-root))
-     (cl-letf (((symbol-function 'ai-code--git-root) #'ai-code-test--mock-git-root))
+     (cl-letf (((symbol-function 'ai-code--git-root) #'ai-code-test--mock-git-root)
+               ((symbol-function 'ai-code--detected-project-root)
+                #'ai-code-test--mock-git-root))
        ,@body)))
 
 (defmacro ai-code-test-with-mock-behavior-prompts (&rest body)

@@ -22,8 +22,12 @@
 (declare-function ai-code--set-session-project-root "ai-code-utils" (root))
 
 (ert-deftest ai-code-test-codex-cli-reuses-session-across-repo-alias-and-nested-project ()
-  "Reuse one Git worktree session across path aliases and nested projects."
-  (let* ((root (make-temp-file "ai-code-session-repo-" t))
+  "Reuse one Git worktree session across path aliases and nested projects.
+Pinned to `git' detection: under the default `innermost' a nested
+project.el root is a session of its own, which is what
+`test-ai-code-utils-detected-root-prefers-nested-project' covers."
+  (let* ((ai-code-project-root-detection 'git)
+         (root (make-temp-file "ai-code-session-repo-" t))
          (alias-parent (make-temp-file "ai-code-session-alias-" t))
          (alias-root (expand-file-name "repo" alias-parent))
          (task-dir (expand-file-name ".ai.code.files" alias-root))

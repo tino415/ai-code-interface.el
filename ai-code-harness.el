@@ -23,7 +23,7 @@
   (require 'ai-code-github)
   (require 'ai-code-prompt-mode))
 
-(declare-function ai-code--git-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--prompt-path "ai-code-utils" (file &optional root))
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode" (question))
 (declare-function ai-code-prompt-context-cache
                   "ai-code-prompt-mode" (context))
@@ -94,15 +94,9 @@
 
 (defun ai-code--auto-test-harness-prompt-path (file-path)
   "Return FILE-PATH formatted for prompt usage.
-When FILE-PATH is inside the current git repository, return a repo-relative
-path; otherwise return the absolute FILE-PATH."
-  (if-let ((git-root (ai-code--git-root)))
-      (let ((git-root-truename (file-name-as-directory (file-truename git-root)))
-            (file-truename (file-truename file-path)))
-        (if (file-in-directory-p file-truename git-root-truename)
-            (file-relative-name file-truename git-root-truename)
-          file-path))
-    file-path))
+Relative to the session project root the agent runs in, absolute when
+FILE-PATH lies outside it."
+  (ai-code--prompt-path file-path))
 
 (defun ai-code--auto-test-backend ()
   "Return the backend symbol used for auto-test prompt decisions."

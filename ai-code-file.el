@@ -21,7 +21,7 @@
 
 (declare-function ai-code-read-string "ai-code-input")
 (declare-function ai-code--insert-prompt "ai-code-prompt-mode" (prompt-text))
-(declare-function ai-code--process-word-for-filepath "ai-code-prompt-mode" (word git-root-truename))
+(declare-function ai-code--process-word-for-filepath "ai-code-prompt-mode" (word root))
 (declare-function ai-code-call-gptel-sync "ai-code-prompt-mode" (prompt))
 (declare-function ai-code--extract-radar-id "ai-code-task" (text))
 (declare-function ai-code--normalize-radar-text "ai-code-task" (text))
@@ -55,14 +55,15 @@
 (defun ai-code--current-file-context-reference (&optional full-path)
   "Return the current file context reference.
 When FULL-PATH is non-nil, use the absolute file path.  Otherwise, use
-a repository-relative path with an @ prefix when possible.  Prefer an
-active region line range, then the current function, then the file path."
+a path relative to the session project root with an @ prefix when
+possible.  Prefer an active region line range, then the current
+function, then the file path."
   (when buffer-file-name
-    (let* ((git-root (unless full-path
-                       (ai-code--git-root)))
+    (let* ((root (unless full-path
+                   (ai-code--detected-project-root)))
            (file-reference
-            (if (and git-root (not full-path))
-                (ai-code--process-word-for-filepath buffer-file-name git-root)
+            (if root
+                (ai-code--process-word-for-filepath buffer-file-name root)
               buffer-file-name)))
       (cond
        ((use-region-p)
@@ -110,16 +111,16 @@ with @ prefix if within git repo."
           ;; If current buffer is a dired buffer
           ((derived-mode-p 'dired-mode)
            (let* ((file-at-point (ignore-errors (dired-get-file-for-visit)))
-                  (git-root-truename (ai-code--git-root)))
+                  (root (ai-code--detected-project-root)))
              (if file-at-point
                  ;; If there's a file under cursor, copy its processed path
-                 (if (and git-root-truename (not arg))
-                     (ai-code--process-word-for-filepath file-at-point git-root-truename)
+                 (if (and root (not arg))
+                     (ai-code--process-word-for-filepath file-at-point root)
                    file-at-point)
                ;; If no file under cursor, copy the dired directory path
                (let ((dir-path (dired-current-directory)))
-                 (if (and git-root-truename (not arg))
-                     (ai-code--process-word-for-filepath dir-path git-root-truename)
+                 (if (and root (not arg))
+                     (ai-code--process-word-for-filepath dir-path root)
                    dir-path)))))
           ;; For other buffer types, return nil
           (t nil))))

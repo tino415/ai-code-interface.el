@@ -26,7 +26,8 @@
 (declare-function ai-code--current-line-scope-context "ai-code-utils" ())
 (declare-function ai-code--scope-context-for-region "ai-code-utils" (beg end))
 (declare-function ai-code--format-scope-context "ai-code-utils" (context))
-(declare-function ai-code--git-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--detected-project-root "ai-code-utils" (&optional dir))
+(declare-function ai-code--prompt-path "ai-code-utils" (file &optional root))
 (declare-function dired-current-directory "dired" ())
 (declare-function dired-get-filename "dired" (&optional localp no-error-if-not-filep))
 (declare-function dired-get-marked-files "dired"
@@ -460,10 +461,10 @@ A single FILE-AT-POINT entry means Dired is only reporting the current line."
      (file-at-point (list file-at-point))
      (t (user-error "No file or directory selected in Dired")))))
 
-(defun ai-code--refactoring-targets-git-root (targets)
-  "Return Git root for refactoring TARGETS or current directory."
-  (or (ai-code--git-root (car targets))
-      (ai-code--git-root default-directory)))
+(defun ai-code--refactoring-targets-root (targets)
+  "Return the root the agent resolves refactoring TARGETS against."
+  (or (ai-code--detected-project-root (car targets))
+      (ai-code--detected-project-root default-directory)))
 
 (defun ai-code--get-refactoring-context ()
   "Get the current context for refactoring."
@@ -501,14 +502,14 @@ A single FILE-AT-POINT entry means Dired is only reporting the current line."
 
 (defun ai-code--refactoring-context-files-string (context)
   "Return a refactoring file context string for CONTEXT.
-Uses @-prefixed Git-relative paths when a Git root is available,
-otherwise falls back to absolute paths."
+Uses @-prefixed paths relative to the session project root when one is
+available, otherwise falls back to absolute paths."
   (let ((dired-targets (plist-get context :dired-targets)))
     (if dired-targets
-        (let* ((git-root (ai-code--refactoring-targets-git-root dired-targets))
+        (let* ((root (ai-code--refactoring-targets-root dired-targets))
                (paths (mapcar (lambda (path)
-                                (if git-root
-                                    (concat "@" (file-relative-name path git-root))
+                                (if root
+                                    (concat "@" (ai-code--prompt-path path root))
                                   path))
                               dired-targets)))
           (concat "\nFiles:\n" (mapconcat #'identity paths "\n")))
